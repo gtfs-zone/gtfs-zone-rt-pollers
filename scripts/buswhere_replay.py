@@ -20,7 +20,7 @@ devices.
 
 Segments live in the raw bucket under raw/columbia-county/<YYYY-MM-DD>/, e.g.
 
-    rclone copy garage:rt-archive/raw/columbia-county/2026-11-24/ seg/
+    rclone copy garage:rt-archive/raw/columbia-county/2026-11-20/ seg/
 
 Usage:
     uv run --with zstandard python scripts/buswhere_replay.py gtfs.zip seg/* >rows.jsonl

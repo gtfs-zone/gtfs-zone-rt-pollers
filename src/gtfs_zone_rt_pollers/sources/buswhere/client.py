@@ -105,8 +105,15 @@ async def fetch_route(
         data = resp.json()
     except ValueError:
         return []
+    return parse_snapshot(data)
 
-    if not data.get("active") or data.get("suspended"):
+
+def parse_snapshot(data: dict) -> list[BuswhereObservation]:
+    """A route snapshot's JSON as one observation per device.
+
+    Empty when nothing is running on the route.
+    """
+    if not isinstance(data, dict) or not data.get("active") or data.get("suspended"):
         return []
     devices = data.get("devices") or []
     if not devices:

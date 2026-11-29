@@ -19,7 +19,8 @@ cycle in chunks to `/ingest/positions` and `/ingest/trip-updates`. Env vars are
 in [README.md](README.md).
 
 - **amtrak** decrypts Amtrak's getTrainsData feed and resolves by train number
-  (`GtfsResolver.resolve()`).
+  (`GtfsResolver.resolve()`). Upstream quirks are in
+  [docs/amtrak.md](docs/amtrak.md).
 - **buswhere** polls Columbia County (NY) and assigns each bus to a trip by
   position along the GTFS shapes (`sources/buswhere/assign.py`), mapping stop
   IDs through `sources/buswhere/mapping.json`. The map's keys and the

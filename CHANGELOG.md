@@ -1,3 +1,17 @@
+## v0.7.0 (2026-11-29)
+
+### Feat
+
+- **buswhere**: replay archived route snapshots per device
+
+### Fix
+
+- **buswhere**: hand a bus at a loop terminus to the next trip
+
+### Refactor
+
+- **buswhere**: port the replay script to the position assigner
+
 ## v0.6.0 (2026-11-25)
 
 ### Feat

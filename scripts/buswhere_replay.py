@@ -3,20 +3,21 @@
 
 Input is rt-archive raw segments for columbia-county: each poll's `up` lines
 hold the buswhere route snapshots, keyed by slug in `name`. Each poll is run
-through the same attribution, trip resolution and one-per-trip steps as the live
-poller, and every device seen becomes one JSON line on stdout:
+through `BuswhereSource._cycle` (device dedup, position-based trip assignment,
+update building) with the clock at the poll time, and every device seen becomes
+one JSON line on stdout:
 
-    c, slug, device_id, vehicle_name, lat, lon, fix_ts,
-    owner_slug, trip_id, start_date, n_stu, outcome
+    c, device_id, slugs, vehicle_name, lat, lon, fix_ts,
+    trip_id, start_date, n_stu, outcome
 
 `outcome` is one of:
-    published    kept; n_stu is the number of stop time updates it carried
-    not_owned    attributed to `owner_slug` instead (an echo from another route)
-    no_trip      no scheduled trip on the route matched the fix time
-    dropped_dup  resolved to a trip another device on the route won
+    published    assigned to trip_id; n_stu stop time updates; fix_ts is the
+                 newest fix across `slugs`
+    no_trip      no trip fit the fix
+    stale        the fix was older than the assigner accepts
+    older        the fix was older than one already published
 
-A slug missing from a poll's rows had no bus: dormant (302), inactive, or no
-devices.
+A dormant (302), inactive or empty slug adds no rows.
 
 Segments live in the raw bucket under raw/columbia-county/<YYYY-MM-DD>/, e.g.
 
@@ -24,7 +25,7 @@ Segments live in the raw bucket under raw/columbia-county/<YYYY-MM-DD>/, e.g.
 
 Usage:
     uv run --with zstandard python scripts/buswhere_replay.py gtfs.zip seg/* >rows.jsonl
-    duckdb -c "select slug, outcome, count(*) from 'rows.jsonl' group by all"
+    duckdb -c "select trip_id, outcome, count(*) from 'rows.jsonl' group by all"
 """
 
 from __future__ import annotations
@@ -35,14 +36,14 @@ import io
 import json
 import os
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gtfs_zone_rt_pollers.config import Config
 from gtfs_zone_rt_pollers.gtfs import GtfsResolver
+from gtfs_zone_rt_pollers.sources.buswhere.assign import _STALE
 from gtfs_zone_rt_pollers.sources.buswhere.client import parse_snapshot
-from gtfs_zone_rt_pollers.sources.buswhere.source import BuswhereSource, _attribute
+from gtfs_zone_rt_pollers.sources.buswhere.source import BuswhereSource, _device_key
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -107,60 +108,61 @@ def _source(gtfs: Path) -> BuswhereSource:
     os.environ.setdefault("SOURCE", "buswhere")
     os.environ.setdefault("INGEST_TRACKER_ID", "replay")
     src = BuswhereSource(Config())
-    src._resolver = GtfsResolver(gtfs)
+    src._set_resolver(GtfsResolver(gtfs))
     return src
 
 
 def replay(src: BuswhereSource, c: float, snapshots: dict) -> list[dict[str, Any]]:
-    """Rows for one poll, following `BuswhereSource.fetch` step by step."""
-    owned = _attribute(snapshots)
-    owner_of: dict[int, str] = {}
-    for slug, observations in owned.items():
-        for o in observations:
-            if o.device_id is not None:
-                owner_of.setdefault(o.device_id, slug)
+    """Rows for one poll, run through `BuswhereSource._cycle` at time `c`."""
+    devices: dict[str, tuple[BuswhereObservation, set[str]]] = {}
+    for slug, observations in snapshots.items():
+        for obs in observations:
+            key = _device_key(slug, obs)
+            best, slugs = devices.get(key, (obs, set()))
+            slugs.add(slug)
+            if obs.timestamp > best.timestamp:
+                best = obs
+            devices[key] = (best, slugs)
+    last_sent = dict(src._last_sent)
+
+    src._clock = lambda: c
+    published: dict[str, VehicleUpdate] = {
+        u.vehicle_id: u for u in src._cycle(snapshots)
+    }
 
     rows: list[dict[str, Any]] = []
-    built: list[tuple[dict[str, Any], VehicleUpdate]] = []
-    for slug, observations in snapshots.items():
-        mine = {id(o) for o in owned[slug]}
-        for obs in observations:
-            row = _row(c, slug, obs)
-            rows.append(row)
-            if id(obs) not in mine:
-                row.update(outcome="not_owned", owner_slug=owner_of.get(obs.device_id))
-                continue
-            now = (
-                datetime.fromtimestamp(obs.timestamp, tz=UTC)
-                if obs.timestamp
-                else datetime.fromtimestamp(c, tz=UTC)
+    for key, (obs, slugs) in devices.items():
+        row = _row(c, key, sorted(slugs), obs)
+        update = published.get(key)
+        if update is not None:
+            row.update(
+                trip_id=update.trip_id,
+                start_date=update.start_date,
+                fix_ts=update.timestamp,
+                n_stu=len(update.stop_time_updates),
+                outcome="published",
             )
-            update = src._build(slug, obs, now)
-            if update is None:
-                row["outcome"] = "no_trip"
-                continue
-            row.update(trip_id=update.trip_id, start_date=update.start_date)
-            built.append((row, update))
-
-    kept = {id(u) for u in src._one_per_trip([u for _, u in built])}
-    for row, update in built:
-        if id(update) in kept:
-            row.update(outcome="published", n_stu=len(update.stop_time_updates))
+        elif obs.timestamp < last_sent.get(key, 0):
+            row["outcome"] = "older"
+        elif c - obs.timestamp > _STALE:
+            row["outcome"] = "stale"
         else:
-            row["outcome"] = "dropped_dup"
+            row["outcome"] = "no_trip"
+        rows.append(row)
     return rows
 
 
-def _row(c: float, slug: str, obs: BuswhereObservation) -> dict[str, Any]:
+def _row(
+    c: float, key: str, slugs: list[str], obs: BuswhereObservation
+) -> dict[str, Any]:
     return {
         "c": c,
-        "slug": slug,
-        "device_id": obs.device_id,
+        "device_id": key,
+        "slugs": slugs,
         "vehicle_name": obs.vehicle_name,
         "lat": obs.lat,
         "lon": obs.lon,
         "fix_ts": obs.timestamp,
-        "owner_slug": slug,
         "trip_id": None,
         "start_date": None,
         "n_stu": None,

@@ -174,7 +174,13 @@ class BuswhereSource(Source):
             raise UpstreamError(
                 f"all {len(self._slugs)} buswhere routes failed: {last_error!r}"
             )
+        return self._cycle(snapshots)
 
+    def _cycle(
+        self, snapshots: dict[str, list[BuswhereObservation]]
+    ) -> list[VehicleUpdate]:
+        """Assign this cycle's devices to trips and build their updates."""
+        assert self._assigner is not None, "startup() must run before fetch()"
         # One entry per device: its newest fix (richest ETAs on a tie) and every
         # slug listing it.
         devices: dict[str, tuple[str, BuswhereObservation, set[str]]] = {}

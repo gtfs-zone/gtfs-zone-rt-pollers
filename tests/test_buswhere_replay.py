@@ -7,9 +7,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from test_buswhere import _LOOP_TIMES, _LOOP_TRIP, TZ, _write
-
-from gtfs_zone_rt_pollers.sources.buswhere.source import _RouteMapping
+from test_buswhere import _LOOP_STOPS, _LOOP_TIMES, _LOOP_TRIP, TZ, _write
 
 _MODULE_PATH = Path(__file__).resolve().parent.parent / "scripts" / "buswhere_replay.py"
 _spec = importlib.util.spec_from_file_location("buswhere_replay", _MODULE_PATH)
@@ -21,12 +19,14 @@ _spec.loader.exec_module(replay_mod)
 FIX = int(datetime(2024, 1, 2, 8, 25, tzinfo=TZ).timestamp())
 
 
-def _snapshot():
+def _snapshot(fix_ts=FIX):
     pos = {"lat": 42.25, "lon": -73.79}
     return {
         "active": True,
         "current": pos,
-        "devices": [{"device_id": 7, "name": "C7", "position": pos, "updated_at": FIX}],
+        "devices": [
+            {"device_id": 7, "name": "C7", "position": pos, "updated_at": fix_ts}
+        ],
         "stop_eta": {"bwC": 15 * 60 + 180, "bwA": 35 * 60, "bwB": 55 * 60},
     }
 
@@ -47,8 +47,9 @@ def test_polls_replay_to_one_row_per_device(tmp_path, monkeypatch):
     monkeypatch.setenv("SOURCE", "buswhere")
     monkeypatch.setenv("INGEST_TRACKER_ID", "replay")
     src = replay_mod.BuswhereSource(replay_mod.Config())
-    src._resolver = _write(tmp_path, _LOOP_TRIP, _LOOP_TIMES)
-    src._routes = {"loop": _RouteMapping("R"), "other": _RouteMapping("R")}
+    (tmp_path / "stops.txt").write_text(_LOOP_STOPS)
+    src._set_resolver(_write(tmp_path, _LOOP_TRIP, _LOOP_TIMES))
+    src._routes = {"loop": "R", "other": "R"}
     src._stops = {"bwA": "A", "bwB": "B", "bwC": "C"}
 
     body = base64.b64encode(json.dumps(_snapshot()).encode()).decode()
@@ -69,14 +70,19 @@ def test_polls_replay_to_one_row_per_device(tmp_path, monkeypatch):
     assert polls[0][1]["other"] == []
 
     rows = [row for c, s in polls for row in replay_mod.replay(src, c, s)]
-    assert [(r["c"], r["slug"], r["outcome"]) for r in rows] == [
-        (FIX, "loop", "published"),
-        (FIX + 15, "loop", "published"),
+    assert [(r["c"], r["slugs"], r["outcome"]) for r in rows] == [
+        (FIX, ["loop"], "published"),
+        (FIX + 15, ["loop"], "published"),
     ]
     assert rows[0]["trip_id"] == "LOOP"
     assert rows[0]["start_date"] == "20240102"
     assert rows[0]["n_stu"] == 2  # C and the terminus A; B is next loop
-    assert rows[0]["device_id"] == 7
+    assert rows[0]["device_id"] == "7"
+
+    # A later poll carrying an older fix is not published.
+    older = replay_mod.parse_snapshot(_snapshot(FIX - 60))
+    (row,) = replay_mod.replay(src, FIX + 30, {"loop": older})
+    assert row["outcome"] == "older"
 
 
 def test_segments_sort_continuations_after_their_hour():

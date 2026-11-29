@@ -524,6 +524,33 @@ def test_assign_does_not_reassign_a_finished_trip(tmp_path):
     assert a.assign([_fix("2", _MID, _t(8, 26))], _t(8, 26)) == {}
 
 
+def test_assign_late_bus_at_the_terminus_takes_the_next_loop(tmp_path):
+    # L1 (08:00-09:00) ends where L2 (09:00-10:00) starts. A bus running L1
+    # eight minutes late is at A at 09:08 and leaves straight away on L2.
+    (tmp_path / "stops.txt").write_text(_LOOP_STOPS)
+    r = _write(
+        tmp_path,
+        "route_id,service_id,trip_id,trip_short_name,shape_id\n"
+        "R,WK,L1,l1,\nR,WK,L2,l2,\n",
+        "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+        "L1,08:00:00,08:00:00,A,0\nL1,08:20:00,08:20:00,B,1\n"
+        "L1,08:40:00,08:40:00,C,2\nL1,09:00:00,09:00:00,A,3\n"
+        "L2,09:00:00,09:00:00,A,0\nL2,09:20:00,09:20:00,B,1\n"
+        "L2,09:40:00,09:40:00,C,2\nL2,10:00:00,10:00:00,A,3\n",
+    )
+    a = TripAssigner(r)
+    path, base = r.trip_path("L1"), r.service_day_start("20240102")
+    late = 8 * 60
+    for m in range(8, 68, 2):
+        ts = _t(8, 0) + m * 60
+        pos = path.position(ts - base - late)
+        assert _trip(a.assign([_fix("1", pos, ts)], ts), "1") == "L1"
+    for m in (8, 10, 12):
+        ts = _t(9, m)
+        pos = path.position(ts - base - 3600 - late)
+        assert _trip(a.assign([_fix("1", pos, ts)], ts), "1") == "L2"
+
+
 def test_assign_skips_stale_fixes(tmp_path):
     a = _assigner(tmp_path)
     assert a.assign([_fix("1", _MID, _t(8, 10))], _t(8, 14)) == {}

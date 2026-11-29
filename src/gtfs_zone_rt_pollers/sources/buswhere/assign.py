@@ -7,8 +7,9 @@ over tau within the trip and [fix - `_MAX_LATE`, fix + `_LEAD`]. Pairs are then
 taken greedily by cost, one device per trip and one trip per device.
 
 State carried between cycles keeps the result stable: a device stays on its
-trip while it still fits and has not reached the end, a trip released near its
-end is not handed out again that day, and a parked bus only takes a trip it is
+trip while it still fits and has not reached the end, a trip run to its last
+stop or released near its end is not handed out again that day (so a bus at a
+loop terminus takes the next loop), and a parked bus only takes a trip it is
 waiting to start.
 """
 
@@ -41,6 +42,7 @@ _BACK_SPAN = 1800  # seconds before tau the earlier fix must fit within
 _DONE_SERVED = 300
 _DONE_NEAR_END = 600
 _KEEP_UNTIL_END = 60  # a kept trip is no longer held this close to its end
+_END_DIST = 200.0  # metres from the last stop at which a served trip is done
 
 TripKey = tuple[str, str]  # (trip_id, start_date)
 
@@ -67,12 +69,13 @@ def _fit(
     path: TripPath,
     pos: tuple[float, float],
     t: float,
-    back: tuple[float, float] | None,
+    back: tuple[float, tuple[float, float]] | None,
 ) -> _Fit | None:
     """Best tau for a fix at `t` (seconds since service midnight), or None.
 
-    With `back` (an earlier fix), that fix must lie on the trip in the half
-    hour before tau, which rules out a bus running the same roads the other way.
+    With `back` (an earlier fix as (t, position)), that fix must lie on the
+    trip in the half hour before tau, which rules out a bus running the same
+    roads the other way.
     """
     lo, hi = max(path.start, t - _MAX_LATE), min(path.end, t + _LEAD)
     if lo > hi:
@@ -92,7 +95,7 @@ def _fit(
         blo = max(path.start, best.tau - _BACK_SPAN)
         m = max(1, int((best.tau - blo) // _STEP))
         nearest = min(
-            distance_m(back, path.position(blo + (best.tau - blo) * i / m))
+            distance_m(back[1], path.position(blo + (best.tau - blo) * i / m))
             for i in range(m + 1)
         )
         if nearest > _MAX_DIST:
@@ -108,10 +111,11 @@ class TripAssigner:
         self._served: dict[TripKey, float] = {}  # seconds assigned so far
         self._near_end: dict[TripKey, bool] = {}
         self._done: set[TripKey] = set()
+        self._finished: dict[str, int] = {}  # device -> fix ts it ended a trip
         self._last_cycle: float | None = None
 
-    def _observe(self, fix: Fix) -> tuple[bool, tuple[float, float] | None]:
-        """Record the fix; (parked, an earlier fix for the direction check)."""
+    def _observe(self, fix: Fix) -> tuple[bool, tuple[int, tuple[float, float]] | None]:
+        """Record the fix; (parked, an earlier (ts, pos) for the direction check)."""
         pos = (fix.lat, fix.lon)
         h = self._history.setdefault(fix.key, [])
         if not h or fix.timestamp > h[-1][0]:
@@ -123,7 +127,7 @@ class TripAssigner:
         )
         back = next(
             (
-                p
+                (ts, p)
                 for ts, p in reversed(h)
                 if _BACK_MIN <= fix.timestamp - ts <= _BACK_MAX
                 and distance_m(p, pos) > _BACK_DIST
@@ -139,6 +143,16 @@ class TripAssigner:
         paths: dict[str, TripPath | None] = {}
         bases: dict[str, float] = {}
 
+        def path_of(trip_id: str) -> TripPath | None:
+            if trip_id not in paths:
+                paths[trip_id] = resolver.trip_path(trip_id)
+            return paths[trip_id]
+
+        def base_of(start_date: str) -> float:
+            if start_date not in bases:
+                bases[start_date] = resolver.service_day_start(start_date)
+            return bases[start_date]
+
         sticky: dict[str, tuple[str, str, str]] = {}
         near_end: dict[tuple[str, TripKey], bool] = {}
         pairs: list[tuple[float, str, str, str, str]] = []
@@ -146,24 +160,41 @@ class TripAssigner:
             if now - fix.timestamp > _STALE:
                 continue
             parked, back = self._observe(fix)
+            pos = (fix.lat, fix.lon)
+            prev = self._prev.get(fix.key)
+            if prev is not None and self._served.get(prev, 0.0) >= _DONE_SERVED:
+                path = path_of(prev[0])
+                base = base_of(prev[1])
+                b = back and (back[0] - base, back[1])
+                f = _fit(path, pos, fix.timestamp - base, b) if path else None
+                if (
+                    path
+                    and f
+                    and f.tau >= path.end - _KEEP_UNTIL_END
+                    and distance_m(pos, path.position(path.end)) <= _END_DIST
+                ):
+                    # Reached the last stop: the trip is run, and a bus
+                    # starting the next loop from here takes that one.
+                    self._done.add(prev)
+                    self._finished[fix.key] = fix.timestamp
+            if back is not None and back[0] < self._finished.get(fix.key, 0):
+                back = None  # from the trip the bus has finished
             for route_id in sorted(fix.route_ids):
                 for trip_id, start_date in resolver.route_trips(route_id, now_dt):
-                    if trip_id not in paths:
-                        paths[trip_id] = resolver.trip_path(trip_id)
-                    path = paths[trip_id]
+                    path = path_of(trip_id)
                     if path is None:
                         continue
-                    if start_date not in bases:
-                        bases[start_date] = resolver.service_day_start(start_date)
-                    base = bases[start_date]
+                    base = base_of(start_date)
                     trip = (trip_id, start_date)
-                    kept = self._prev.get(fix.key) == trip
-                    if not kept and trip in self._done:
+                    kept = prev == trip
+                    if trip in self._done:
                         continue
-                    f = _fit(path, (fix.lat, fix.lon), fix.timestamp - base, back)
+                    t = fix.timestamp - base
+                    b = back and (back[0] - base, back[1])
+                    f = _fit(path, pos, t, b)
                     if f is None:
                         continue
-                    delay = fix.timestamp - base - f.tau
+                    delay = t - f.tau
                     if parked and not kept and delay > 0:
                         continue  # a parked bus only waits to start a trip
                     if kept and f.tau < path.end - _KEEP_UNTIL_END:
@@ -211,6 +242,7 @@ class TripAssigner:
             h = self._history[key]
             if not h or h[-1][0] < cutoff:
                 del self._history[key]
+                self._finished.pop(key, None)
         oldest = (
             now_dt.astimezone(self._resolver.timezone).date() - timedelta(days=1)
         ).strftime("%Y%m%d")

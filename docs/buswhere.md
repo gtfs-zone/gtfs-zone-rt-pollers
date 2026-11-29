@@ -40,8 +40,13 @@ routes:
 - A trip more than 600 m away does not fit, nor one the bus's fix 1-5 minutes
   earlier is not on (a bus running the same road the other way).
 - Pairs are taken greedily by cost, one bus per trip. A bus keeps its trip
-  while it fits and has not reached the last stop, and a trip released within
-  10 minutes of its end after 5 minutes assigned is not handed out again.
+  while it fits and has not reached the last stop. After 5 minutes assigned, a
+  trip whose bus comes within 200 m of the last stop, or that is released within
+  10 minutes of its end, is not handed out again. A bus at a loop terminus so
+  takes the next loop; Google otherwise reads the finished trip as starting
+  late (`VEHICLE_POSITION_BAD_START_TIME`).
+- A fix from before the bus finished its last trip is not used for the
+  direction check, so the bus fits the trip it is starting.
 - A bus that moved less than 150 m in 10 minutes is parked and only takes a
   trip it is waiting to start. Fixes older than 3 minutes are not assigned, and
   a fix older than one already published is dropped.

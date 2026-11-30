@@ -24,18 +24,19 @@ class Heartbeat:
     last state pushes at most once per `PUSH_INTERVAL`. Never raises.
     """
 
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, endpoint_key: str | None = None) -> None:
+        """Push to `endpoint_key`, or to `GATUS_ENDPOINT_KEY` when omitted."""
+        key = endpoint_key if endpoint_key is not None else config.gatus_endpoint_key
         self._url = (
-            f"{config.gatus_url.rstrip('/')}/api/v1/endpoints/"
-            f"{config.gatus_endpoint_key}/external"
-            if config.gatus_url and config.gatus_endpoint_key
+            f"{config.gatus_url.rstrip('/')}/api/v1/endpoints/{key}/external"
+            if config.gatus_url and key
             else None
         )
         self._token = config.gatus_token
         self._last_success: bool | None = None
         self._last_push = 0.0
         if self._url is None:
-            log.info("GATUS_URL or GATUS_ENDPOINT_KEY unset; not pushing heartbeats")
+            log.info("Gatus URL or endpoint key unset; not pushing to %r", key)
 
     async def report(
         self, http: httpx.AsyncClient, success: bool, error: str | None = None

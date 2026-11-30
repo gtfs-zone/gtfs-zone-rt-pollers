@@ -87,3 +87,7 @@ class Config:
         self.gatus_url: str | None = os.environ.get("GATUS_URL")
         self.gatus_endpoint_key: str | None = os.environ.get("GATUS_ENDPOINT_KEY")
         self.gatus_token: str = os.environ.get("GATUS_TOKEN", "")
+        # amtrak-only: Gatus external endpoint for the rider alerts scrape.
+        self.gatus_alerts_endpoint_key: str | None = os.environ.get(
+            "GATUS_ALERTS_ENDPOINT_KEY"
+        )

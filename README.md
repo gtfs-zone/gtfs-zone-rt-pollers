@@ -58,3 +58,4 @@ pre-commit install   # install git hooks (run once after clone)
 | `GATUS_URL` | Gatus base URL for upstream-health heartbeats; heartbeats are skipped if unset |
 | `GATUS_ENDPOINT_KEY` | Gatus external endpoint key (`<group>_<name>`, e.g. `pollers_amtrak-poller`) |
 | `GATUS_TOKEN` | Bearer token for that external endpoint |
+| `GATUS_ALERTS_ENDPOINT_KEY` | amtrak: Gatus external endpoint key for the rider alerts scrape; unset skips its heartbeats |

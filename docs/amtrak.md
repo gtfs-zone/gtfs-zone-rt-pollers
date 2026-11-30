@@ -30,3 +30,5 @@ mirror moves those calendars back. trip_ids are Amtrak's.
 hourly. Akamai answers 403 to clients without a browser TLS fingerprint
 (headers alone are not enough), so the scrape uses curl_cffi impersonating
 Firefox. Detail pages are fetched one at a time and reused for 6 hours.
+Each scrape reports to the Gatus endpoint `GATUS_ALERTS_ENDPOINT_KEY`: failure
+when the list page cannot be fetched or parses to zero alerts.

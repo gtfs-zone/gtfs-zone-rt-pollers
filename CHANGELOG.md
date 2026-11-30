@@ -1,3 +1,9 @@
+## v0.8.1 (2026-11-30)
+
+### Fix
+
+- **amtrak**: fetch rider alerts with a browser TLS fingerprint
+
 ## v0.8.0 (2026-11-30)
 
 ### Feat

@@ -78,20 +78,30 @@ async def _alerts_poll_loop(
     if not isinstance(source, AmtrakSource):
         return
 
+    heartbeat = Heartbeat(config, config.gatus_alerts_endpoint_key or "")
     detail_cache: dict[str, tuple[float, str]] = {}
     async with AsyncSession(
         impersonate=IMPERSONATE, timeout=config.http_timeout
     ) as scraper:
         while True:
             try:
-                html = await fetch_html(scraper)
-                alerts = await build_alerts(
-                    html,
-                    source.resolver,
-                    config.amtrak_agency_id,
-                    scraper,
-                    detail_cache,
-                )
+                try:
+                    html = await fetch_html(scraper)
+                    alerts = await build_alerts(
+                        html,
+                        source.resolver,
+                        config.amtrak_agency_id,
+                        scraper,
+                        detail_cache,
+                    )
+                    # Amtrak always lists some alerts; none means the page
+                    # layout changed under the selectors.
+                    if not alerts:
+                        raise ValueError("alerts page parsed to zero alerts")
+                except Exception as exc:
+                    await heartbeat.report(http, False, repr(exc))
+                    raise
+                await heartbeat.report(http, True)
                 count = await publish_alerts(config, http, alerts)
                 log.info("alerts: %d scraped, %d synced", len(alerts), count)
             except Exception as exc:

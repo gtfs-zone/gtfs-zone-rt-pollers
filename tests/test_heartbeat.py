@@ -64,3 +64,19 @@ def test_failed_push_retries_next_cycle(monkeypatch):
     hb = _heartbeat(monkeypatch)
     assert len(_run(hb, [(True, None)], status=500)) == 1
     assert len(_run(hb, [(True, None)])) == 1
+
+
+def test_endpoint_key_override(monkeypatch):
+    monkeypatch.setenv("GATUS_URL", "http://gatus:8080/")
+    monkeypatch.setenv("GATUS_ENDPOINT_KEY", "pollers_amtrak-poller")
+    hb = Heartbeat(Config(), "pollers_amtrak-alerts")
+    requests = _run(hb, [(True, None)])
+    assert str(requests[0].url).startswith(
+        "http://gatus:8080/api/v1/endpoints/pollers_amtrak-alerts/external"
+    )
+
+
+def test_empty_endpoint_key_disables(monkeypatch):
+    monkeypatch.setenv("GATUS_URL", "http://gatus:8080/")
+    monkeypatch.setenv("GATUS_ENDPOINT_KEY", "pollers_amtrak-poller")
+    assert _run(Heartbeat(Config(), ""), [(True, None)]) == []

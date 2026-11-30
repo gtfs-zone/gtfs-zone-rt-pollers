@@ -1,3 +1,9 @@
+## v0.9.0 (2026-11-30)
+
+### Feat
+
+- **amtrak**: report the rider alerts scrape to its own Gatus endpoint
+
 ## v0.8.1 (2026-11-30)
 
 ### Fix

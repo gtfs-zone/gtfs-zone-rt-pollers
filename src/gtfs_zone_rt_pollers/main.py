@@ -66,26 +66,37 @@ async def _alerts_poll_loop(
     A courtesy scrape of a marketing site, not a live tracker, so no reason to
     hit it as often as `_poll_loop` hits the live train feed.
     """
+    from curl_cffi.requests import AsyncSession
+
     from gtfs_zone_rt_pollers.sources.amtrak import AmtrakSource
     from gtfs_zone_rt_pollers.sources.amtrak.alerts import (
+        IMPERSONATE,
         build_alerts,
-        fetch_alert_html,
+        fetch_html,
     )
 
     if not isinstance(source, AmtrakSource):
         return
 
-    while True:
-        try:
-            html = await fetch_alert_html(http)
-            alerts = await build_alerts(
-                html, source.resolver, config.amtrak_agency_id, http
-            )
-            count = await publish_alerts(config, http, alerts)
-            log.info("alerts: %d scraped → %d synced", len(alerts), count)
-        except Exception as exc:
-            log.error("alerts poll cycle failed: %r", exc)
-        await asyncio.sleep(config.alerts_poll_interval)
+    detail_cache: dict[str, tuple[float, str]] = {}
+    async with AsyncSession(
+        impersonate=IMPERSONATE, timeout=config.http_timeout
+    ) as scraper:
+        while True:
+            try:
+                html = await fetch_html(scraper)
+                alerts = await build_alerts(
+                    html,
+                    source.resolver,
+                    config.amtrak_agency_id,
+                    scraper,
+                    detail_cache,
+                )
+                count = await publish_alerts(config, http, alerts)
+                log.info("alerts: %d scraped, %d synced", len(alerts), count)
+            except Exception as exc:
+                log.error("alerts poll cycle failed: %r", exc)
+            await asyncio.sleep(config.alerts_poll_interval)
 
 
 async def main() -> None:

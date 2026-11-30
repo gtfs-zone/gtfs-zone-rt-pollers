@@ -1,6 +1,7 @@
 import os
 
-_AMTRAK_GTFS = "https://content.amtrak.com/content/gtfs/GTFS.zip"
+# Amtrak's feed with calendars backfilled (github.com/gtfs-zone/amtrak-gtfs)
+_AMTRAK_GTFS = "https://gtfs-zone.github.io/amtrak-gtfs/amtrak_gtfs.zip"
 _COLUMBIA_GTFS = (
     "https://raw.githubusercontent.com/columbia-county-ny-transit/"
     "gtfs-generator/refs/heads/main/columbia_county_gtfs.zip"

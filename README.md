@@ -44,6 +44,7 @@ pre-commit install   # install git hooks (run once after clone)
 |---|---|
 | `SOURCE` | `amtrak` (default), `buswhere` or `hudsonlink`; one source per process |
 | `POLL_INTERVAL` | Seconds between poll cycles (default 15, 60 for hudsonlink) |
+| `ALERTS_POLL_INTERVAL` | amtrak: seconds between rider alert page scrapes (default 3600) |
 | `HTTP_TIMEOUT` | httpx timeout seconds (default 20) |
 | `RT_API_INGEST_URL` | rt-api ingest base URL; publishing no-ops if unset |
 | `INGEST_API_TOKEN` | Bearer token for the ingest API |

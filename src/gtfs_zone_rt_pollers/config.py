@@ -29,7 +29,7 @@ class Config:
         # positions. GTFS-RT informed_entity fallback when a scraped route
         # name doesn't match routes.txt (see GtfsResolver.route_id_for_name).
         self.alerts_poll_interval: int = int(
-            os.environ.get("ALERTS_POLL_INTERVAL", "1800")
+            os.environ.get("ALERTS_POLL_INTERVAL", "3600")
         )
         # "51" is Amtrak's own agency_id in its GTFS agency.txt (a numeric
         # code there, not the "AMTK" short code riders might expect).

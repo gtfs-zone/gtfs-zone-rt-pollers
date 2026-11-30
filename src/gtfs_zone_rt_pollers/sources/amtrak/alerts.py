@@ -6,14 +6,17 @@ HTML scrape rather than anything cryptographic. It has no API, so the
 selectors here are inherently brittle against a site redesign; that risk is
 accepted rather than engineered around, since a scrape that silently returns
 nothing just means the next sync publishes zero alerts (see `build_alerts`).
+
+Akamai in front of amtrak.com rejects clients by TLS fingerprint, so these
+requests go through curl_cffi impersonating a browser rather than httpx.
 """
 
 from __future__ import annotations
 
-import asyncio
 import calendar
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -24,8 +27,8 @@ from bs4 import BeautifulSoup
 if TYPE_CHECKING:
     from zoneinfo import ZoneInfo
 
-    import httpx
     from bs4 import Tag
+    from curl_cffi.requests import AsyncSession
 
     from gtfs_zone_rt_pollers.gtfs import GtfsResolver
 
@@ -33,15 +36,11 @@ log = logging.getLogger(__name__)
 
 URL = "https://www.amtrak.com/service-alerts-and-notices"
 
-# Amtrak's site blocks requests with no browser-shaped User-Agent.
-_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (X11; Linux x86_64; rv:149.0) Gecko/20100101 Firefox/149.0"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-    "Upgrade-Insecure-Requests": "1",
-}
+# Browser profile curl_cffi impersonates (TLS fingerprint and headers).
+IMPERSONATE = "firefox"
+
+# How long a fetched detail page body is reused before it is fetched again.
+DETAIL_TTL = 6 * 3600  # seconds
 
 _STATION_CODE_RE = re.compile(r"\(([A-Za-z0-9]+)\)\s*$")
 _WEEKDAY_RE = re.compile(
@@ -74,14 +73,8 @@ _SINGLE_DATE_RE = re.compile(
 )
 
 
-async def fetch_alert_html(http: httpx.AsyncClient) -> str:
-    resp = await http.get(URL, headers=_HEADERS)
-    resp.raise_for_status()
-    return resp.text
-
-
-async def fetch_alert_detail_html(http: httpx.AsyncClient, url: str) -> str:
-    resp = await http.get(url, headers=_HEADERS)
+async def fetch_html(http: AsyncSession, url: str = URL) -> str:
+    resp = await http.get(url)
     resp.raise_for_status()
     return resp.text
 
@@ -290,13 +283,9 @@ def _route_entities(
     return [AlertEntity(agency_id=agency_id)]
 
 
-async def _no_detail() -> str | None:
-    return None
-
-
-async def _fetch_detail_body(http: httpx.AsyncClient, url: str) -> str | None:
+async def _fetch_detail_body(http: AsyncSession, url: str) -> str | None:
     try:
-        html = await fetch_alert_detail_html(http, url)
+        html = await fetch_html(http, url)
     except Exception as exc:
         log.warning("alert detail fetch failed for %s: %r", url, exc)
         return None
@@ -306,8 +295,41 @@ async def _fetch_detail_body(http: httpx.AsyncClient, url: str) -> str | None:
     return body
 
 
+async def _detail_bodies(
+    http: AsyncSession,
+    urls: list[str | None],
+    cache: dict[str, tuple[float, str]],
+) -> list[str | None]:
+    """Detail bodies for `urls`, fetched one at a time.
+
+    Bodies younger than `DETAIL_TTL` come from `cache`; failed fetches are not
+    cached. Entries for URLs no longer listed are dropped.
+    """
+    now = time.monotonic()
+    bodies: list[str | None] = []
+    for url in urls:
+        if url is None:
+            bodies.append(None)
+            continue
+        hit = cache.get(url)
+        if hit is not None and now - hit[0] < DETAIL_TTL:
+            bodies.append(hit[1])
+            continue
+        body = await _fetch_detail_body(http, url)
+        if body is not None:
+            cache[url] = (now, body)
+        bodies.append(body)
+    for stale in cache.keys() - set(urls):
+        del cache[stale]
+    return bodies
+
+
 async def build_alerts(
-    html: str, resolver: GtfsResolver, agency_id: str, http: httpx.AsyncClient
+    html: str,
+    resolver: GtfsResolver,
+    agency_id: str,
+    http: AsyncSession,
+    detail_cache: dict[str, tuple[float, str]],
 ) -> list[Alert]:
     soup = BeautifulSoup(html, "html.parser")
     tz = resolver.timezone
@@ -319,9 +341,7 @@ async def build_alerts(
     notice_urls = [urljoin(URL, n["link"]) if n["link"] else None for n in notices]
     all_urls = advisory_urls + notice_urls
 
-    detail_bodies = await asyncio.gather(
-        *(_fetch_detail_body(http, url) if url else _no_detail() for url in all_urls)
-    )
+    detail_bodies = await _detail_bodies(http, all_urls, detail_cache)
     advisory_bodies = detail_bodies[: len(advisories)]
     notice_bodies = detail_bodies[len(advisories) :]
 

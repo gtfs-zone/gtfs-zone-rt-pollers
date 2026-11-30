@@ -1,3 +1,9 @@
+## v0.8.0 (2026-11-30)
+
+### Feat
+
+- **amtrak**: resolve against the gtfs-zone/amtrak-gtfs mirror
+
 ## v0.7.0 (2026-11-29)
 
 ### Feat

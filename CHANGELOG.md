@@ -1,3 +1,9 @@
+## v0.10.0 (2026-12-05)
+
+### Feat
+
+- **buswhere**: resume trips at startup and tighten trip handover
+
 ## v0.9.0 (2026-11-30)
 
 ### Feat

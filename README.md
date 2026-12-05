@@ -54,6 +54,7 @@ pre-commit install   # install git hooks (run once after clone)
 | `GTFS_PATH` | GTFS cache path (dir or `.zip`) |
 | `ROUTE_FILTER` | amtrak-only: comma-separated RouteName allowlist |
 | `BUSWHERE_ROUTES` | buswhere-only: route slugs to poll (blank = all mapped) |
+| `RESUME_URL` | buswhere-only: rt-api `vehicle_positions.json` of the feed this poller publishes into, read at startup to resume each bus's trip (blank = start fresh) |
 | `HUDSONLINK_SERVICE_UUID` | hudsonlink-only: CoachUSA service uuid that scopes journey searches (defaults to Hudson Link's) |
 | `GATUS_URL` | Gatus base URL for upstream-health heartbeats; heartbeats are skipped if unset |
 | `GATUS_ENDPOINT_KEY` | Gatus external endpoint key (`<group>_<name>`, e.g. `pollers_amtrak-poller`) |

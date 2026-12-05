@@ -12,6 +12,7 @@ Each device's newest fix is matched to a trip by position (`TripAssigner`).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
@@ -78,6 +79,41 @@ class BuswhereSource(Source):
             self._config.gtfs_url, Path(self._config.gtfs_path), http
         )
         self._set_resolver(GtfsResolver(gtfs_path))
+        if self._config.resume_url:
+            await self._resume(http, self._config.resume_url)
+
+    async def _resume(self, http: httpx.AsyncClient, url: str) -> None:
+        """Take up the trips last published to `url` (rt-api's
+        vehicle_positions.json); a failure only means starting fresh."""
+        try:
+            resp = await http.get(url)
+            resp.raise_for_status()
+            entities = resp.json().get("entity", [])
+        except Exception:
+            log.warning(
+                "buswhere: could not read %s, starting fresh", url, exc_info=True
+            )
+            return
+        self._resume_from(entities)
+
+    def _resume_from(self, entities: list[dict]) -> None:
+        """Resume from GTFS-RT JSON VehiclePosition entities."""
+        assert self._assigner is not None and self._resolver is not None
+        held: list[tuple[str, str, str]] = []
+        for entity in entities:
+            vp = entity.get("vehicle") or {}
+            trip = vp.get("trip") or {}
+            key = (vp.get("vehicle") or {}).get("id")
+            trip_id, start_date = trip.get("tripId"), trip.get("startDate")
+            if not (key and trip_id and start_date):
+                continue
+            if self._resolver.route_for(trip_id) is None:
+                continue
+            held.append((key, trip_id, start_date))
+            with contextlib.suppress(TypeError, ValueError):
+                self._last_sent[key] = int(vp.get("timestamp", 0))
+        self._assigner.resume(held)
+        log.info("buswhere: resumed %d vehicle(s) on trips", len(held))
 
     def _set_resolver(self, resolver: GtfsResolver) -> None:
         self._resolver = resolver

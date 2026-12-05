@@ -443,6 +443,10 @@ class GtfsResolver:
         """GTFS route_id for a resolved trip; None if unknown."""
         return self._trip_routes.get(trip_id)
 
+    def shape_for(self, trip_id: str) -> str | None:
+        """GTFS shape_id of a trip; None if it has none."""
+        return self._trip_shapes.get(trip_id)
+
     def route_id_for_name(self, name: str) -> str | None:
         """Best-effort match of a display route name to a GTFS route_id.
 
@@ -514,12 +518,20 @@ class GtfsResolver:
         local_today = now.astimezone(self._tz).date()
         trips: list[tuple[str, str]] = []
         for lookback in range(2):
-            d = local_today - timedelta(days=lookback)
-            start_date = d.strftime("%Y%m%d")
-            for trip_id in self._trips_by_route.get(route_id, []):
-                if self._is_active(self._trip_service.get(trip_id, ""), d):
-                    trips.append((trip_id, start_date))
+            start_date = (local_today - timedelta(days=lookback)).strftime("%Y%m%d")
+            trips.extend(
+                (t, start_date) for t in self.route_trips_on(route_id, start_date)
+            )
         return trips
+
+    def route_trips_on(self, route_id: str, start_date: str) -> list[str]:
+        """trip_ids on the route active on service day `start_date` (YYYYMMDD)."""
+        d = date(int(start_date[:4]), int(start_date[4:6]), int(start_date[6:8]))
+        return [
+            trip_id
+            for trip_id in self._trips_by_route.get(route_id, [])
+            if self._is_active(self._trip_service.get(trip_id, ""), d)
+        ]
 
     def resolve(
         self, train_num: str, now: datetime, origin: datetime | None = None

@@ -77,6 +77,9 @@ class Config:
         self.buswhere_routes: list[str] | None = (
             [r.strip() for r in buswhere_routes.split(",")] if buswhere_routes else None
         )
+        # buswhere-only: rt-api's vehicle_positions.json for the feed this
+        # poller publishes into, read once at startup to resume each bus's trip.
+        self.resume_url: str | None = os.environ.get("RESUME_URL") or None
         # hudsonlink-only: CoachUSA service uuid that scopes journey searches to
         # Hudson Link.
         self.hudsonlink_service_uuid: str = os.environ.get(

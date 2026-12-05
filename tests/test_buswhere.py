@@ -570,6 +570,67 @@ def test_assign_start_date_is_the_local_service_day(tmp_path):
     assert chosen == {"1": ("LATE", "20240102", "R")}
 
 
+def _on_out(m):
+    """Where OUT's schedule puts a bus `m` minutes after 08:00."""
+    return (42.25, _A[1] + (_B[1] - _A[1]) * m / 20)
+
+
+def _run_out(a, key, until, routes=("R",)):
+    """Bus `key` runs OUT on time, one fix a minute, through 08:`until`."""
+    for m in range(until + 1):
+        a.assign([_fix(key, _on_out(m), _t(8, m), routes)], _t(8, m))
+
+
+def test_assign_held_trip_waits_for_its_stale_bus(tmp_path):
+    # Bus 1's last fix is from 08:09 and goes stale at 08:12; bus 2 driving
+    # OUT on time behind it does not take OUT, and bus 1 has it back when its
+    # fixes return.
+    a = _assigner(tmp_path)
+    _run_out(a, "1", 9)
+    for m in range(10, 16):
+        stale = _fix("1", _on_out(9), _t(8, 9))
+        chosen = a.assign([stale, _fix("2", _on_out(m), _t(8, m))], _t(8, m))
+        assert _trip(chosen, "2") != "OUT"
+    assert _trip(a.assign([_fix("1", _on_out(16), _t(8, 16))], _t(8, 16)), "1") == "OUT"
+
+
+def test_assign_logged_out_bus_finishes_its_trip(tmp_path):
+    # Bus 1 runs OUT, then is listed only by R2 for two minutes: back on R,
+    # it does not pick OUT up again.
+    a = _assigner(tmp_path)
+    _run_out(a, "1", 8)
+    for m in (9, 10, 11):
+        a.assign([_fix("1", _on_out(m), _t(8, m), ("R2",))], _t(8, m))
+    assert a.assign([_fix("1", _on_out(12), _t(8, 12))], _t(8, 12)) == {}
+
+
+def test_assign_trip_not_picked_up_behind_where_it_was_run(tmp_path):
+    # Bus 1 ran OUT to 08:15 and vanished. At 08:26 bus 2 heading for B near
+    # A fits OUT 23 minutes late, but that part has been run; further on it
+    # picks OUT up.
+    for m, expected in ((3, None), (16, "OUT")):
+        a = _assigner(tmp_path)
+        _run_out(a, "1", 15)
+        a.assign([_fix("2", _on_out(m - 3), _t(8, 24))], _t(8, 24))
+        chosen = a.assign([_fix("2", _on_out(m), _t(8, 26))], _t(8, 26))
+        assert _trip(chosen, "2") == expected
+
+
+def test_assign_parked_bus_loses_its_trip_to_a_moving_one(tmp_path):
+    # Bus 1 took OUT and has sat at 08:05's spot since. Alone it keeps OUT;
+    # bus 2 driving OUT on time takes it over.
+    for with_bus_2, expected in ((False, "1"), (True, "2")):
+        a = _assigner(tmp_path)
+        _run_out(a, "1", 5)
+        for m in range(6, 19):
+            fixes = [_fix("1", _on_out(5), _t(8, m))]
+            if with_bus_2 and m >= 14:
+                fixes.append(_fix("2", _on_out(m), _t(8, m)))
+            chosen = a.assign(fixes, _t(8, m))
+        holder = [k for k, v in chosen.items() if v[0] == "OUT"]
+        assert holder == [expected]
+
+
 def _source_fetch(src, monkeypatch, snapshots):
     async def fake_fetch_route(http, slug, base_url=None):
         return snapshots.get(slug, [])
@@ -690,3 +751,110 @@ def test_replay_afternoon_parked_bus_and_handover(monkeypatch):
     assert _at(out, 15, 0).get("55168") == "HUD_ALB_B_PM_NB"
     assert "55234" not in _at(out, 15, 30)
     assert _at(out, 15, 45).get("55170") == "HUD_ALB_B_PM_NB"
+
+
+# Back-to-back loops L1 (08:00-09:00) and L2 (09:00-10:00) on shape S, and L3
+# (08:30-09:30) on S overlapping L1.
+_LOOPS_TRIPS = (
+    "route_id,service_id,trip_id,trip_short_name,shape_id\n"
+    "R,WK,L1,l1,S\nR,WK,L2,l2,S\nR,WK,L3,l3,S\n"
+)
+_LOOPS_TIMES = (
+    "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+    "L1,08:00:00,08:00:00,A,0\nL1,08:20:00,08:20:00,B,1\n"
+    "L1,08:40:00,08:40:00,C,2\nL1,09:00:00,09:00:00,A,3\n"
+    "L2,09:00:00,09:00:00,A,0\nL2,09:20:00,09:20:00,B,1\n"
+    "L2,09:40:00,09:40:00,C,2\nL2,10:00:00,10:00:00,A,3\n"
+    "L3,08:30:00,08:30:00,A,0\nL3,08:50:00,08:50:00,B,1\n"
+    "L3,09:10:00,09:10:00,C,2\nL3,09:30:00,09:30:00,A,3\n"
+)
+
+
+def _loops(tmp_path):
+    (tmp_path / "stops.txt").write_text(_LOOP_STOPS)
+    return _write(tmp_path, _LOOPS_TRIPS, _LOOPS_TIMES)
+
+
+def test_resume_keeps_a_late_bus_on_its_trip(tmp_path):
+    # At C at 09:40 a bus fits L2 on time or L1 an hour late. Fresh, it takes
+    # L2; resumed on L1, it stays there however late.
+    r = _loops(tmp_path)
+    fix = _fix("1", (42.30, -73.70), _t(9, 40))
+    assert _trip(TripAssigner(r).assign([fix], _t(9, 40)), "1") == "L2"
+    a = TripAssigner(r)
+    a.resume([("1", "L1", "20240102")])
+    assert _trip(a.assign([fix], _t(9, 40)), "1") == "L1"
+
+
+def test_resume_marks_earlier_loops_on_the_path_run(tmp_path):
+    # Bus 1 resumes on L2, so L1 (ending as L2 starts) was run: bus 2 on L1's
+    # tail 25 minutes late is not handed it.
+    (tmp_path / "stops.txt").write_text(_LOOP_STOPS)
+    r = _write(
+        tmp_path,
+        _LOOPS_TRIPS.replace("R,WK,L3,l3,S\n", ""),
+        "".join(
+            ln + "\n" for ln in _LOOPS_TIMES.splitlines() if not ln.startswith("L3")
+        ),
+    )
+    path, base = r.trip_path("L1"), r.service_day_start("20240102")
+    ts = _t(9, 15)
+    tail = path.position(ts - base - 25 * 60)
+    on_l2 = r.trip_path("L2").position(ts - base)
+    fixes = [_fix("1", on_l2, ts), _fix("2", tail, ts)]
+    assert _trip(TripAssigner(r).assign(fixes, ts), "2") == "L1"
+    a = TripAssigner(r)
+    a.resume([("1", "L2", "20240102")])
+    chosen = a.assign(fixes, ts)
+    assert _trip(chosen, "1") == "L2"
+    assert "2" not in chosen
+
+
+def test_resume_leaves_overlapping_trips_open(tmp_path):
+    # L3 starts before L2 does, so a bus resumed on L2 says nothing about it;
+    # one resumed on L3 says nothing about L1, still running when L3 starts.
+    r = _loops(tmp_path)
+    a = TripAssigner(r)
+    a.resume([("1", "L2", "20240102")])
+    assert a._done == {("L1", "20240102")}
+    b = TripAssigner(r)
+    b.resume([("1", "L3", "20240102")])
+    assert b._done == set()
+
+
+def test_resume_reads_the_live_feed(tmp_path, monkeypatch):
+    src = _buswhere_source(tmp_path, monkeypatch)
+    entities = [
+        {
+            "id": "7",
+            "vehicle": {
+                "trip": {"tripId": "LOOP", "startDate": "20240102"},
+                "vehicle": {"id": "7"},
+                "timestamp": "1704200000",
+            },
+        },
+        # An unknown trip and a vehicle on no trip are skipped.
+        {
+            "vehicle": {
+                "trip": {"tripId": "GONE", "startDate": "20240102"},
+                "vehicle": {"id": "8"},
+            }
+        },
+        {"vehicle": {"vehicle": {"id": "9"}, "timestamp": "1704200000"}},
+    ]
+    src._resume_from(entities)
+    assert src._assigner._prev == {"7": ("LOOP", "20240102")}
+    assert src._last_sent == {"7": 1704200000}
+
+
+def test_resume_failure_starts_fresh(tmp_path, monkeypatch, caplog):
+    src = _buswhere_source(tmp_path, monkeypatch)
+    transport = httpx.MockTransport(lambda req: httpx.Response(503))
+
+    async def run():
+        async with httpx.AsyncClient(transport=transport) as http:
+            await src._resume(http, "http://rt-api/cc/vehicle_positions.json")
+
+    asyncio.run(run())
+    assert src._assigner._prev == {}
+    assert "starting fresh" in caplog.text

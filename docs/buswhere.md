@@ -47,8 +47,35 @@ routes:
   late (`VEHICLE_POSITION_BAD_START_TIME`).
 - A fix from before the bus finished its last trip is not used for the
   direction check, so the bus fits the trip it is starting.
+- A trip held 5 minutes waits for its bus while that bus is stale, missing or
+  off the trip (a missed poll, a detour off the shape): no other bus takes it
+  until the bus takes another trip or has not been seen for 10 minutes.
+- A bus that stops listing the trip's route for 2 minutes has logged out of
+  it (C1 leaving shopping_shuttle for the Greenport connector): the rest of
+  the trip is not handed out again.
+- No bus picks a trip up more than 10 minutes of schedule behind where another
+  bus ran it to, so a bus at Greenport does not take the A AM NB tail once
+  the A AM bus has reached Albany.
 - A bus that moved less than 150 m in 10 minutes is parked and only takes a
-  trip it is waiting to start. Fixes older than 3 minutes are not assigned, and
+  trip it is waiting to start. It keeps a trip it holds only while no moving
+  bus fits that trip better. Fixes older than 3 minutes are not assigned, and
   a fix older than one already published is dropped.
 - `vehicle_id` is buswhere's `device_id`, the same whichever route the bus is
   logged into.
+
+## Restarts
+
+The assigner's memory (finished trips, each bus's trip) lives in the process.
+With `RESUME_URL` set to rt-api's `vehicle_positions.json` for this feed, the
+source reads it once at startup:
+
+- Each bus in it keeps its trip, however late, as if held before the restart.
+- An earlier trip on the same route and shape that ends by the time a resumed
+  trip starts was run ahead of it, and is not handed out again.
+
+rt-api keeps a vehicle 60 s after its last post, and a rollout starts the new
+pod before stopping the old one, so the feed is current at startup. A bus on
+no trip at that moment is not in it and starts fresh. Treating every trip
+whose scheduled end has passed as finished was tried and rejected: replaying
+restarts over 11-23..12-01, it dropped buses that were genuinely late (ANC_1
+for 23 min on 11-25).

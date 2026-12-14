@@ -22,7 +22,9 @@ The default `GTFS_URL` is gtfs-zone/amtrak-gtfs, Amtrak's feed with fixes
 applied. Amtrak starts every calendar on its publish day, so a train that left
 its origin the day before has no active service on its service date and
 `resolve()` falls through to the next day's instance, colliding with it. The
-mirror moves those calendars back. trip_ids are Amtrak's.
+mirror moves those calendars back. Its stop_ids and trip_short_names are
+Amtrak's; trip, route and service IDs are its own, hashed from their content,
+so they stay the same across Amtrak releases while the trip does.
 
 ## Rider alerts
 

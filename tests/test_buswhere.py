@@ -230,11 +230,13 @@ def test_fetch_failure_on_one_route_does_not_abort_cycle(tmp_path, monkeypatch, 
     src._slugs = ["bad", "good"]
     now = datetime(2024, 1, 2, 8, 25, tzinfo=TZ)
     src._clock = now.timestamp
+    src._assigner.resume([("7", "LOOP", "20240102")])
     good_obs = BuswhereObservation(
         lat=42.2625,
         lon=-73.70,
         timestamp=int(now.timestamp()),
         stop_eta={"bwC": 900},
+        device_id=7,
     )
 
     async def fake_fetch_route(http, slug, base_url=None):
@@ -604,6 +606,20 @@ def test_assign_logged_out_bus_finishes_its_trip(tmp_path):
     assert a.assign([_fix("1", _on_out(12), _t(8, 12))], _t(8, 12)) == {}
 
 
+def test_assign_wrong_login_leaves_the_trip_open(tmp_path):
+    # Bus 1 waits at A listed on R, then logs in to R2: it never ran OUT, and
+    # bus 2 leaving A late does.
+    a = _assigner(tmp_path)
+    for m in range(50, 58):
+        chosen = a.assign([_fix("1", _A, _t(7, m))], _t(7, m))
+    assert _trip(chosen, "1") == "OUT"
+    for m in (58, 59, 60, 61):
+        ts = _t(7, 0) + m * 60
+        a.assign([_fix("1", _A, ts, ("R2",))], ts)
+    a.assign([_fix("2", _on_out(0), _t(8, 4))], _t(8, 4))
+    assert _trip(a.assign([_fix("2", _on_out(2), _t(8, 6))], _t(8, 6)), "2") == "OUT"
+
+
 def test_assign_trip_not_picked_up_behind_where_it_was_run(tmp_path):
     # Bus 1 ran OUT to 08:15 and vanished. At 08:26 bus 2 heading for B near
     # A fits OUT 23 minutes late, but that part has been run; further on it
@@ -631,6 +647,84 @@ def test_assign_parked_bus_loses_its_trip_to_a_moving_one(tmp_path):
         assert holder == [expected]
 
 
+def _drive(a, r, trip_id, key, minutes, off=0, routes=("R",)):
+    """Bus `key` drives `trip_id` `off` minutes late; its trip after each fix."""
+    path, base = r.trip_path(trip_id), r.service_day_start("20240102")
+    trips = []
+    for m in minutes:
+        ts = _t(8, 0) + m * 60
+        pos = path.position(ts - base - off * 60)
+        trips.append(_trip(a.assign([_fix(key, pos, ts, routes)], ts), key))
+    return trips
+
+
+def test_assign_loop_starts_at_its_first_stop(tmp_path):
+    # From A, a bus is on L1 at once. One turning up part way round has it
+    # only after following it for ten minutes, on time or 15 minutes late.
+    r = _loops(tmp_path)
+    assert _drive(TripAssigner(r), r, "L1", "1", range(3)) == ["L1"] * 3
+    for off in (0, 15):
+        trips = _drive(TripAssigner(r), r, "L1", "1", range(30, 42), off)
+        assert trips == [None] * 10 + ["L1"] * 2
+
+
+def test_assign_bus_passing_through_does_not_take_a_loop(tmp_path):
+    # A bus parked for ten minutes beside the loop, then gone from it, has
+    # not followed it.
+    a = TripAssigner(_loops(tmp_path))
+    for m in range(8, 20):
+        fix = _fix("1", (42.25, -73.72), _t(8, m))
+        assert a.assign([fix], _t(8, m)) == {}
+
+
+_LONG_TRIPS = (
+    "route_id,service_id,trip_id,trip_short_name,shape_id\n"
+    "R,WK,LONG,long,\nR2,WK,OTHER,other,\n"
+)
+# LONG is given 40 minutes for B to D, which takes a bus 10.
+_LONG_TIMES = (
+    "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+    "LONG,08:00:00,08:00:00,A,0\nLONG,08:20:00,08:20:00,B,1\n"
+    "LONG,09:00:00,09:00:00,D,2\nLONG,09:10:00,09:10:00,C,3\n"
+    "OTHER,08:00:00,08:00:00,C,0\nOTHER,08:30:00,08:30:00,D,1\n"
+)
+
+
+def test_assign_held_trip_kept_when_far_ahead(tmp_path):
+    # At D at 08:30, 30 minutes early: the bus that ran LONG from A keeps it,
+    # a bus first seen there does not take it.
+    (tmp_path / "stops.txt").write_text(_OUT_BACK_STOPS)
+    r = _write(tmp_path, _LONG_TRIPS, _LONG_TIMES)
+    d = (42.40, -73.70)
+    a = TripAssigner(r)
+    _drive(a, r, "LONG", "1", range(21))
+    assert _trip(a.assign([_fix("1", d, _t(8, 30))], _t(8, 30)), "1") == "LONG"
+    assert TripAssigner(r).assign([_fix("2", d, _t(8, 30))], _t(8, 30)) == {}
+
+
+def test_assign_bus_stays_on_a_trip_past_its_scheduled_end(tmp_path):
+    # Bus 1 runs OUT ten minutes late. At 08:20, OUT's scheduled end, buswhere
+    # lists it on R2 only, whose OTHER2 leaves from beside the road. Bus 1
+    # stays on OUT to the end, and bus 2 behind it does not get OUT.
+    (tmp_path / "stops.txt").write_text(_OUT_BACK_STOPS + "E,E,42.252,-73.745\n")
+    r = _write(
+        tmp_path,
+        _OUT_BACK_TRIPS + "R2,WK,OTHER2,other2,\n",
+        _OUT_BACK_TIMES + "OTHER2,08:20:00,08:20:00,E,0\n"
+        "OTHER2,08:50:00,08:50:00,C,1\n",
+    )
+    a = TripAssigner(r)
+    assert set(_drive(a, r, "OUT", "1", range(10, 20), 10)) == {"OUT"}
+    for m in range(20, 30):
+        fixes = [
+            _fix("1", _on_out(m - 10), _t(8, m), ("R2",)),
+            _fix("2", _on_out(m - 12), _t(8, m)),
+        ]
+        chosen = a.assign(fixes, _t(8, m))
+        assert _trip(chosen, "1") == "OUT"
+        assert _trip(chosen, "2") != "OUT"
+
+
 def _source_fetch(src, monkeypatch, snapshots):
     async def fake_fetch_route(http, slug, base_url=None):
         return snapshots.get(slug, [])
@@ -645,6 +739,7 @@ def test_fetch_one_vehicle_per_device_across_slugs(tmp_path, monkeypatch):
     src = _buswhere_source(tmp_path, monkeypatch)
     src._routes = {"am": "R", "pm": "R"}
     src._slugs = ["am", "pm"]
+    src._assigner.resume([("7", "LOOP", "20240102")])
     ts = _t(8, 25)
     src._clock = lambda: ts
 
@@ -662,6 +757,7 @@ def test_fetch_one_vehicle_per_device_across_slugs(tmp_path, monkeypatch):
 def test_fetch_never_publishes_an_older_fix(tmp_path, monkeypatch):
     src = _buswhere_source(tmp_path, monkeypatch)
     src._slugs = ["testslug"]
+    src._assigner.resume([("7", "LOOP", "20240102")])
     ts = _t(8, 25)
     src._clock = lambda: ts
 
@@ -776,11 +872,12 @@ def _loops(tmp_path):
 
 
 def test_resume_keeps_a_late_bus_on_its_trip(tmp_path):
-    # At C at 09:40 a bus fits L2 on time or L1 an hour late. Fresh, it takes
-    # L2; resumed on L1, it stays there however late.
+    # At C at 09:40 a bus fits L2 on time or L1 an hour late. After following
+    # both for 20 minutes it takes L2; resumed on L1, it stays there however late.
     r = _loops(tmp_path)
     fix = _fix("1", (42.30, -73.70), _t(9, 40))
-    assert _trip(TripAssigner(r).assign([fix], _t(9, 40)), "1") == "L2"
+    a = TripAssigner(r)
+    assert _drive(a, r, "L2", "1", range(80, 101))[-1] == "L2"
     a = TripAssigner(r)
     a.resume([("1", "L1", "20240102")])
     assert _trip(a.assign([fix], _t(9, 40)), "1") == "L1"
@@ -802,8 +899,12 @@ def test_resume_marks_earlier_loops_on_the_path_run(tmp_path):
     tail = path.position(ts - base - 25 * 60)
     on_l2 = r.trip_path("L2").position(ts - base)
     fixes = [_fix("1", on_l2, ts), _fix("2", tail, ts)]
-    assert _trip(TripAssigner(r).assign(fixes, ts), "2") == "L1"
+    at_a = _fix("2", _A, _t(8, 25))
     a = TripAssigner(r)
+    a.assign([at_a], _t(8, 25))
+    assert _trip(a.assign(fixes, ts), "2") == "L1"
+    a = TripAssigner(r)
+    a.assign([at_a], _t(8, 25))
     a.resume([("1", "L2", "20240102")])
     chosen = a.assign(fixes, ts)
     assert _trip(chosen, "1") == "L2"

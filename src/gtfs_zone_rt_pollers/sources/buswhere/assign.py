@@ -3,25 +3,29 @@
 A device is scored against every trip on the routes whose snapshots list it:
 the distance from the device to where the trip's schedule puts it at some time
 tau, plus `_COST_PER_MIN` for each minute between tau and the fix, minimised
-over tau within the trip and [fix - `_MAX_LATE`, fix + `_LEAD`]. Pairs are then
+over tau within the trip and [fix - `_MAX_LATE`, fix + `_LEAD`]. A trip the bus
+already holds may be up to `_HELD_LEAD` ahead. Pairs are then
 taken greedily by cost, one device per trip and one trip per device.
 
 State carried between cycles keeps the result stable: a device stays on its
 trip while it still fits and has not reached the end, a trip run to its last
 stop or released near its end is not handed out again that day (so a bus at a
 loop terminus takes the next loop), and a parked bus only takes a trip it is
-waiting to start.
+waiting to start. A loop is only taken at its first stop, or by a bus that has
+followed it for `_FOLLOW_TIME`.
 
 A trip held `_DONE_SERVED` stays with its bus through a gap: while the bus is
 stale, missing or off the trip, no other bus takes it until the bus takes
 another trip or has not been seen for `_HOLD_GONE`. It is run once its bus
-stops listing its route for `_LOGOUT`. No other bus picks a trip up more than
+stops listing its route for `_LOGOUT`, or for `_OVERRUN` from its scheduled
+end on. Until then the bus stays on it. No other bus picks a trip up more than
 `_BACKTRACK` behind where it was run to. A parked bus keeps its trip only while
 no moving bus fits it better.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -33,6 +37,7 @@ if TYPE_CHECKING:
 
 _MAX_LATE = 75 * 60  # seconds a bus may run behind its trip
 _LEAD = 20 * 60  # seconds ahead a laying-over bus may take its next trip
+_HELD_LEAD = 35 * 60  # seconds a bus may run ahead on a trip it already holds
 _COST_PER_MIN = 50.0  # metres of cost per minute between tau and the fix
 _MAX_DIST = 600.0  # metres from the trip's scheduled position
 _KEEP_BONUS = 400.0  # metres of cost waived for last cycle's pair
@@ -46,13 +51,22 @@ _BACK_MIN, _BACK_MAX, _BACK_DIST = 60, 300, 150.0
 _BACK_SPAN = 1800  # seconds before tau the earlier fix must fit within
 # A trip released after this long assigned, within _DONE_NEAR_END of its last
 # stop, has been run and is not reassigned.
-_DONE_SERVED = 300
+_DONE_SERVED = 300  # also seconds into its schedule before a logout ends a trip
 _DONE_NEAR_END = 600
 _KEEP_UNTIL_END = 60  # a kept trip is no longer held this close to its end
 _END_DIST = 200.0  # metres from the last stop at which a served trip is done
 _HOLD_GONE = 600  # seconds a held trip waits for its bus after its last fix
 _LOGOUT = 120  # seconds off the trip's route after which a held trip is run
 _BACKTRACK = 600  # seconds behind its furthest tau a trip may be picked up
+# buswhere stops listing a route at its last trip's scheduled end, wherever the
+# bus is: a route dropped from then on is no logout for `_OVERRUN`.
+_OVERRUN = 1800
+_LOOP_DIST = 300.0  # metres between the first and last stop of a loop
+_START_DIST = 300.0  # metres from its first stop at which a loop is started
+# A bus first seen part way round a loop gets it after following it this long,
+# over this much of its schedule.
+_FOLLOW_TIME, _FOLLOW_TAU = 600, 480
+_FOLLOW_OFF = 1200  # seconds off schedule at which that no longer counts
 
 TripKey = tuple[str, str]  # (trip_id, start_date)
 
@@ -80,6 +94,7 @@ def _fit(
     pos: tuple[float, float],
     t: float,
     back: tuple[float, tuple[float, float]] | None,
+    lead: float = _LEAD,
 ) -> _Fit | None:
     """Best tau for a fix at `t` (seconds since service midnight), or None.
 
@@ -87,7 +102,7 @@ def _fit(
     trip in the half hour before tau, which rules out a bus running the same
     roads the other way.
     """
-    lo, hi = max(path.start, t - _MAX_LATE), min(path.end, t + _LEAD)
+    lo, hi = max(path.start, t - _MAX_LATE), min(path.end, t + lead)
     if lo > hi:
         return None
     best: _Fit | None = None
@@ -113,6 +128,21 @@ def _fit(
     return best
 
 
+def _held_fit(
+    path: TripPath,
+    pos: tuple[float, float],
+    t: float,
+    back: tuple[float, tuple[float, float]] | None,
+) -> _Fit | None:
+    """`_fit` for the trip a bus holds: further ahead only if it fits nowhere else."""
+    return _fit(path, pos, t, back) or _fit(path, pos, t, back, _HELD_LEAD)
+
+
+def _is_loop(path: TripPath) -> bool:
+    ends = path.position(path.start), path.position(path.end)
+    return distance_m(*ends) <= _LOOP_DIST
+
+
 class TripAssigner:
     def __init__(self, resolver: GtfsResolver) -> None:
         self._resolver = resolver
@@ -126,6 +156,9 @@ class TripAssigner:
         # trip -> (furthest tau assigned, device it was assigned to)
         self._reached: dict[TripKey, tuple[float, str]] = {}
         self._away: dict[str, int] = {}  # device -> first fix off its trip's route
+        self._started: set[tuple[str, TripKey]] = set()  # loops begun at their start
+        # (device, loop) -> (fix ts, tau) since which the device has followed it
+        self._following: dict[tuple[str, TripKey], tuple[int, float]] = {}
         self._last_cycle: float | None = None
 
     def _observe(self, fix: Fix) -> tuple[bool, tuple[int, tuple[float, float]] | None]:
@@ -210,8 +243,12 @@ class TripAssigner:
             prev = self._prev.get(fix.key)
             if prev is not None and self._logged_out(fix, prev):
                 # Logged out of the trip's route: whatever is left of it was
-                # not run by this bus, and no other bus takes it up late.
-                self._done.add(prev)
+                # not run by this bus, and no other bus takes it up late. A
+                # trip barely begun was a wrong login, and stays open.
+                path = path_of(prev[0])
+                tau, _ = self._reached.get(prev, (math.inf, fix.key))
+                if path is None or tau >= path.start + _DONE_SERVED:
+                    self._done.add(prev)
                 del self._prev[fix.key]
                 prev = None
             if prev is not None and self._served.get(prev, 0.0) >= _DONE_SERVED:
@@ -231,7 +268,10 @@ class TripAssigner:
                     self._finished[fix.key] = fix.timestamp
             if back is not None and back[0] < self._finished.get(fix.key, 0):
                 back = None  # from the trip the bus has finished
-            for route_id in sorted(fix.route_ids):
+            route_ids = set(fix.route_ids)
+            if prev is not None and self._served.get(prev, 0.0) >= _DONE_SERVED:
+                route_ids |= {resolver.route_for(prev[0])} - {None}
+            for route_id in sorted(route_ids):
                 for trip_id, start_date in resolver.route_trips(route_id, now_dt):
                     path = path_of(trip_id)
                     if path is None:
@@ -241,9 +281,13 @@ class TripAssigner:
                     kept = prev == trip
                     if trip in self._done:
                         continue
+                    if route_id not in fix.route_ids and not kept:
+                        continue
                     t = fix.timestamp - base
                     b = back and (back[0] - base, back[1])
-                    f = _fit(path, pos, t, b)
+                    f = (_held_fit if kept else _fit)(path, pos, t, b)
+                    if not kept and not self._may_start(fix, trip, path, t, f):
+                        continue
                     if f is None:
                         continue
                     delay = t - f.tau
@@ -293,6 +337,30 @@ class TripAssigner:
         self._prune(fixes, now_dt)
         return chosen
 
+    def _may_start(
+        self, fix: Fix, trip: TripKey, path: TripPath, t: float, f: _Fit | None
+    ) -> bool:
+        """Whether the device may take a trip it does not hold.
+
+        Every road a loop uses fits it at some time, so position alone does not
+        tell a bus running the loop from one passing through: the bus must have
+        been at the first stop, or have followed the loop for a while.
+        """
+        if not _is_loop(path):
+            return True
+        key = (fix.key, trip)
+        if -_LEAD <= t - path.start <= _MAX_LATE and (
+            distance_m((fix.lat, fix.lon), path.position(path.start)) <= _START_DIST
+        ):
+            self._started.add(key)
+        if f is None or abs(t - f.tau) > _FOLLOW_OFF:
+            self._following.pop(key, None)
+            return f is not None and key in self._started
+        since, tau = self._following.setdefault(key, (fix.timestamp, f.tau))
+        return key in self._started or (
+            fix.timestamp - since >= _FOLLOW_TIME and f.tau - tau >= _FOLLOW_TAU
+        )
+
     def _logged_out(self, fix: Fix, prev: TripKey) -> bool:
         """Whether the device has been off `prev`'s route for `_LOGOUT`."""
         route_id = self._resolver.route_for(prev[0])
@@ -300,7 +368,10 @@ class TripAssigner:
             self._away.pop(fix.key, None)
             return False
         since = self._away.setdefault(fix.key, fix.timestamp)
-        if fix.timestamp - since < _LOGOUT:
+        path = self._resolver.trip_path(prev[0])
+        over = path.end + self._resolver.service_day_start(prev[1]) if path else since
+        grace = _OVERRUN if since >= over - _KEEP_UNTIL_END else _LOGOUT
+        if fix.timestamp - since < grace:
             return False
         del self._away[fix.key]
         return True
@@ -344,3 +415,7 @@ class TripAssigner:
         self._done = {t for t in self._done if t[1] >= oldest}
         self._near_end = {t: v for t, v in self._near_end.items() if t[1] >= oldest}
         self._reached = {t: v for t, v in self._reached.items() if t[1] >= oldest}
+        self._started = {k for k in self._started if k[1][1] >= oldest}
+        self._following = {
+            k: v for k, v in self._following.items() if k[1][1] >= oldest
+        }

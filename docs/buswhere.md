@@ -37,6 +37,16 @@ routes:
   puts it at some time tau, plus 50 m per minute between tau and the fix. tau
   ranges over the trip, from 75 minutes behind the fix to 20 minutes ahead (a
   bus laying over takes its next trip). Positions follow `shapes.txt`.
+- A bus may be up to 35 minutes ahead on a trip it already holds. The timetable
+  gives B PM NB 55 minutes from Schodack to the State Office Campus, which takes
+  about 30. The limit stops short of the days the bus goes by the Empire State
+  Plaza first, 50 minutes ahead of its last call there.
+- A loop (first and last stop within 300 m) is only taken by a bus that has been
+  within 300 m of its first stop, since any bus in Hudson is on some part of the
+  Shopping loop. A bus that turns up part way round, such as after a late login,
+  gets it once it has followed the loop for 10 minutes, over 8 minutes of its
+  schedule and less than 20 minutes off it. A bus resumed after a restart
+  keeps its loop.
 - A trip more than 600 m away does not fit, nor one the bus's fix 1-5 minutes
   earlier is not on (a bus running the same road the other way).
 - Pairs are taken greedily by cost, one bus per trip. A bus keeps its trip
@@ -52,7 +62,12 @@ routes:
   until the bus takes another trip or has not been seen for 10 minutes.
 - A bus that stops listing the trip's route for 2 minutes has logged out of
   it (C1 leaving shopping_shuttle for the Greenport connector): the rest of
-  the trip is not handed out again.
+  the trip is not handed out again. Until then the bus stays on the trip.
+  A trip left in its first 5 minutes of schedule was a wrong login and stays
+  open to other buses.
+- buswhere drops a route at its last trip's scheduled end, wherever the bus is
+  (17:32 for B PM SB, 18:15 for D PM SB). A route dropped from then on is no
+  logout: the bus stays on the trip while it fits, for up to 30 minutes.
 - No bus picks a trip up more than 10 minutes of schedule behind where another
   bus ran it to, so a bus at Greenport does not take the A AM NB tail once
   the A AM bus has reached Albany.

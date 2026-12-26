@@ -1,3 +1,9 @@
+## v0.10.1 (2026-12-26)
+
+### Fix
+
+- **buswhere**: keep buses on their trip and off loops they only cross
+
 ## v0.10.0 (2026-12-05)
 
 ### Feat

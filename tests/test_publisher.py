@@ -104,6 +104,23 @@ def test_the_position_body_is_what_rt_api_reads(config):
     ]
 
 
+def test_an_unmeasured_position_ships_only_its_trip_update(config):
+    # The null timestamp is what tells rt-api the trip has not left yet
+    # (rt-api docs/architecture.md, Redis data format).
+    http = FakeHttp()
+    stops = [StopTimeUpdate(stop_id="S1", stop_sequence=1, departure_time=1)]
+
+    sent = asyncio.run(
+        publish(config, http, [_update(timestamp=None, stop_time_updates=stops)])
+    )
+
+    assert sent == (0, 1)
+    assert http.bodies("positions") == []
+    (body,) = http.bodies("trip-updates")
+    assert body["timestamp"] is None
+    assert body["vehicle_id"] == "449:20260921"
+
+
 def test_an_absent_optional_is_omitted_not_nulled(config):
     # rt-api's serialiser reads every optional field with .get(), so an
     # explicit null and an absent key are not the same thing.

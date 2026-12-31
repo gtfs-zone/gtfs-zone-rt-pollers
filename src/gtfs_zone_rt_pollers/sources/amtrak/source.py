@@ -8,6 +8,7 @@ Amtrak's own per-stop predictions into neutral `StopTimeUpdate`s.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,8 +18,6 @@ from gtfs_zone_rt_pollers.sources.base import Source, StopTimeUpdate, VehicleUpd
 from .client import fetch_trains
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     import httpx
 
     from gtfs_zone_rt_pollers.config import Config
@@ -166,7 +165,9 @@ class AmtrakSource(Source):
         unresolved: list[str] = []
         for train in trains:
             resolved = resolver.resolve(
-                train.train_num, train.timestamp, origin=_origin_scheduled(train)
+                train.train_num,
+                train.timestamp or datetime.now(UTC),
+                origin=_origin_scheduled(train),
             )
             if resolved is None:
                 unresolved.append(train.train_num)
@@ -190,7 +191,9 @@ class AmtrakSource(Source):
                     vehicle_label=train.train_num,
                     trip_id=trip_id,
                     start_date=start_date,
-                    timestamp=int(train.timestamp.timestamp()),
+                    timestamp=(
+                        int(train.timestamp.timestamp()) if train.timestamp else None
+                    ),
                     lat=train.lat,
                     lon=train.lon,
                     speed_mps=round(train.speed_mph * _MPH_TO_MS, 4),

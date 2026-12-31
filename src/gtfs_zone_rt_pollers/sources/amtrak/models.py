@@ -26,5 +26,5 @@ class Train:
     lat: float
     lon: float
     speed_mph: float
-    timestamp: datetime
+    timestamp: datetime | None  # None before departure, when nothing is measured
     stops: list[TrainStop] = field(default_factory=list)

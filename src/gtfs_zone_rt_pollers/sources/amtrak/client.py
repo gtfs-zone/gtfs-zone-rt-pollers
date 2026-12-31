@@ -195,7 +195,11 @@ def _parse_feature(feature: dict, now: datetime) -> Train | None:
             s.status = "scheduled"
 
     last_val = props.get("LastValTS")
-    if last_val:
+    if props.get("TrainState") == "Predeparture":
+        # LastValTS is the planned departure minus 15 minutes and the position
+        # is the origin station's, so there is no fix to date.
+        timestamp = None
+    elif last_val:
         try:
             timestamp = _fix_time(last_val, lon, lat, stops, now) or now
         except ValueError:

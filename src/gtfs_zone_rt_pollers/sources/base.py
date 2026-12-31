@@ -59,12 +59,16 @@ class VehicleUpdate:
     together or left None together, and rt-api rejects a status without a stop.
     A source that cannot tell where the vehicle is leaves all three None, and
     the feed then reports nothing rather than guessing.
+
+    `timestamp` is when the position was measured. None says it was not: a train
+    still at its origin has predictions but no fix, so its trip update is
+    published with a null timestamp and its position is not published at all.
     """
 
     tracker_id: str
     vehicle_id: str  # public VehicleDescriptor.id, and half the rt-api key
     trip_id: str
-    timestamp: int  # epoch seconds
+    timestamp: int | None  # epoch seconds
     lat: float
     lon: float
     start_date: str | None = None  # YYYYMMDD

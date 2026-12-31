@@ -13,6 +13,12 @@ train by train number and origin departure (`GtfsResolver.resolve()`).
 - Fixes arrive in batches (most trains share a few `LastValTS` values), so
   fresh pings per minute swing between roughly all trains and half of them
   even when the feed is healthy.
+- A train is listed as `TrainState: Predeparture` before it leaves, usually
+  from about 30 minutes ahead and for hours when it is delayed or starts
+  partway. `LastValTS` is then the planned departure minus 15 minutes, the
+  position is the origin station's and `Velocity` is null. None of it is a
+  measurement, so the poller publishes the train's trip update with a null
+  timestamp and no vehicle position until it departs.
 - A short body sometimes decrypts to an empty string; `fetch_trains` retries
   up to 5 times.
 

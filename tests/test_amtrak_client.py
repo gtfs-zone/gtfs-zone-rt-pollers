@@ -4,6 +4,7 @@ import asyncio
 import json
 from base64 import b64encode
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import pytest
@@ -77,6 +78,7 @@ def test_empty_on_every_attempt_raises(monkeypatch):
 
 
 _NOW = datetime(2026, 11, 13, 18, 30, tzinfo=UTC)
+_PREDEPARTURE = Path(__file__).parent / "fixtures" / "amtrak_20261231.json"
 
 
 def _feature(lon, lat, last_val, stations=()):
@@ -144,3 +146,15 @@ def test_future_fix_keeps_local_zone():
     assert client._parse_feature(feature, _NOW).timestamp == datetime(
         2026, 11, 13, 21, 45, tzinfo=UTC
     )
+
+
+def test_predeparture_trains_have_no_fix_time(monkeypatch):
+    # Recorded 2026-12-31 14:51 UTC. 770 stamps 15 minutes before a departure
+    # three hours away, 503 a time that reads as three hours old in Eastern.
+    # docs/amtrak.md, Upstream quirks.
+    trains, _ = _fetch(monkeypatch, [_PREDEPARTURE.read_text()])
+    measured = {t.train_num: t.timestamp is not None for t in trains}
+    assert measured.pop("770") is False
+    assert measured.pop("503") is False
+    assert list(measured.values()) == [True]
+    assert all(t.stops for t in trains)

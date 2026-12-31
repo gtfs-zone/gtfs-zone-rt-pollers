@@ -136,7 +136,7 @@ async def publish(
         f"{base}/ingest/positions",
         headers,
         "positions",
-        [_position_body(v) for v in updates],
+        [_position_body(v) for v in updates if v.timestamp is not None],
     )
     if config.trip_updates == "off":
         return positions, 0

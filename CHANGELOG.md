@@ -1,3 +1,9 @@
+## v0.10.2 (2026-12-31)
+
+### Fix
+
+- **amtrak**: publish no position before a train departs
+
 ## v0.10.1 (2026-12-26)
 
 ### Fix
